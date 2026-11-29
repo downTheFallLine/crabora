@@ -25,6 +25,7 @@ Long motions poll for cancellation between steps. A dance that cannot be
 interrupted is worse than no dance.
 """
 
+import functools
 import math
 import os
 import sys
@@ -679,7 +680,21 @@ def scurry(arbiter, safety, distance: float = 300.0,
     })
 
 
-MOTION_TOOLS = {
+def _tracked(name, fn):
+    """Mark the arbiter busy with `name` while fn runs. feel.py reads it:
+    a walk shakes the IMU exactly like being picked up does."""
+    @functools.wraps(fn)
+    def run(arbiter, safety, *args, **kwargs):
+        arbiter.motion = name
+        try:
+            return fn(arbiter, safety, *args, **kwargs)
+        finally:
+            arbiter.motion = None
+            arbiter.motion_ended = time.monotonic()
+    return run
+
+
+MOTION_TOOLS = {name: _tracked(name, fn) for name, fn in {
     "relax": relax,
     "nudge_joint": nudge,
     "lay_down": lay_down,
@@ -690,7 +705,7 @@ MOTION_TOOLS = {
     "turn": turn,
     "dance": dance,
     "scare": scare,
-}
+}.items()}
 
 
 MOTION_HELP = {

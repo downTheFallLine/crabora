@@ -374,6 +374,23 @@ pre {
 /* Fixed lines: a longer status must not push the gauges around. */
 .tilt-state, .tilt-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+/* ---------------- pick-me-up reactions ---------------- */
+.feel { border-top: 1px solid var(--line); padding-top: 10px; font-size: 13px; }
+.feel-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.feel-switch { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.feel-switch input { accent-color: var(--accent); }
+.feel-hint { color: var(--muted); }
+.feel-hint.warn { color: var(--warn); }
+.feel-feed { list-style: none; margin: 6px 0 0; padding: 0; }
+.feel-feed li { display: flex; gap: 8px; padding: 2px 0; min-width: 0; }
+.feel-feed li.fresh { animation: feel-flash 1.2s ease-out; }
+.feel-feed .when { color: var(--muted); font-variant-numeric: tabular-nums; }
+.feel-feed .what { font-weight: 600; white-space: nowrap; }
+.feel-feed .line { color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+                   white-space: nowrap; }
+.feel-feed .test { color: var(--warn); }
+@keyframes feel-flash { from { background: rgba(91, 140, 255, .25); } to { background: transparent; } }
+
 /* ---------------- leg animation ---------------- */
 .legview { gap: 12px; }
 .leg-side svg { width: 120px; height: 106px; }

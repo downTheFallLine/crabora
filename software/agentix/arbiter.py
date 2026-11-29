@@ -83,6 +83,11 @@ class Arbiter:
         # and releases torque. Checking a flag between steps is what makes
         # a 30-second dance interruptible at all.
         self._cancel = threading.Event()
+        # Which motion is running, if any, and when the last one ended.
+        # Set by motion.py around every motion tool; read by feel.py so
+        # the robot's own walking is not taken for being picked up.
+        self.motion = None
+        self.motion_ended = 0.0
         self.available = False
         self.reason = "not started"
 

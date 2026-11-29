@@ -16,6 +16,10 @@ Endpoints:
     GET  /api/camera        is there a camera, is it capturing
     GET  /api/camera.jpg    one fresh frame
     GET  /api/camera.mjpg   live view (multipart MJPEG, ~8 frames/s)
+    GET  /api/feel          pick-me-up reader: state, counts, errors
+    GET  /api/events        server-sent events: reactions as they happen
+    POST /api/feel/record   raw IMU + currents for N seconds, as CSV
+    POST /api/feel/test     pretend an event happened (no robot needed)
     GET  /api/tools         what the agent can call, and what each does
     POST /api/tools/<name>  call one tool directly, bypassing the model
     POST /api/chat          natural language in, answer out
@@ -55,8 +59,12 @@ except ImportError:
     print("flask is not installed:  python3 -m pip install flask")
     sys.exit(1)
 
+import json                                            # noqa: E402
+
+import tools                                           # noqa: E402
 from arbiter import Arbiter, ArbiterError, Busy, Cancelled  # noqa: E402
 from camera import Camera, CameraError                 # noqa: E402
+from feel import EVENT_TYPES, Feel, for_browser        # noqa: E402
 from motion import MOTION_HELP, MOTION_TOOLS, Unsafe   # noqa: E402
 from safety import NotArmed, Safety                    # noqa: E402
 from tools import (  # noqa: E402
@@ -86,6 +94,11 @@ SAFE = Safety(always_armed=ALWAYS_ARMED)
 # on another machine could not tell a missing API key from a missing
 # dependency -- both just showed "no agent".
 AGENT_REASON = "not started"
+# Pick-me-up reactions: IMU -> events -> the laptop speaks. Started in
+# main(), after the arbiter, since it reads servo currents through it.
+FEEL = None
+# Longest raw IMU recording one request may ask for.
+RECORD_MAX_S = 30
 
 
 class _QuietPolls(logging.Filter):
@@ -206,6 +219,88 @@ def camera_stream():
 
     return Response(parts(), headers=_NO_CACHE,
                     mimetype="multipart/x-mixed-replace; boundary=frame")
+
+
+# =============================================================
+# FEEL -- pick-me-up reactions. The robot has no speaker, so the Pi
+# decides what to say and the laptop's browser says it.
+# =============================================================
+@app.get("/api/feel")
+def feel_state():
+    if FEEL is None:
+        return _fail("the pick-me-up reader is off (--no-feel)", 503)
+    return jsonify({"ok": True, "result": FEEL.describe()})
+
+
+@app.get("/api/events")
+def events_stream():
+    """Server-sent events: every reaction (and, later, game calls) as it
+    happens. A stream rather than a poll because Chrome slows timers in
+    a background tab to once a second, then once a minute; an open
+    stream still delivers. EventSource reconnects by itself and sends
+    Last-Event-ID, so a Wi-Fi blip resumes rather than replays -- and
+    each event carries its age, so the browser can skip stale ones."""
+    if FEEL is None:
+        return _fail("the pick-me-up reader is off (--no-feel)", 503)
+    hub = FEEL.events
+    try:
+        since = int(request.headers.get("Last-Event-ID")
+                    or request.args.get("since") or hub.last_id)
+    except ValueError:
+        since = hub.last_id
+
+    def stream():
+        nonlocal since
+        hub.listening(+1)
+        try:
+            yield "retry: 2000\n\n"
+            while True:
+                batch = hub.wait(since, timeout=15)
+                if not batch:
+                    yield ": ping\n\n"          # keeps proxies from closing it
+                    continue
+                for ev in batch:
+                    since = ev["id"]
+                    yield (f"id: {ev['id']}\nevent: {ev['type']}\n"
+                           f"data: {json.dumps(for_browser(ev))}\n\n")
+        finally:
+            hub.listening(-1)
+
+    return Response(stream(), mimetype="text/event-stream",
+                    headers={**_NO_CACHE, "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/feel/record")
+def feel_record():
+    """Record raw IMU + current samples for a while and return them as
+    CSV. utils/record_handling.py drives this to collect the traces the
+    thresholds get tuned from."""
+    if FEEL is None:
+        return _fail("the pick-me-up reader is off (--no-feel)", 503)
+    if FEEL.imu is None:
+        return _fail(f"no IMU: {FEEL.error}", 503)
+    body = request.get_json(silent=True) or {}
+    try:
+        seconds = float(body.get("seconds", 8))
+    except (TypeError, ValueError):
+        return _fail("seconds must be a number", 400)
+    if not 0.5 <= seconds <= RECORD_MAX_S:
+        return _fail(f"record 0.5-{RECORD_MAX_S} seconds", 400)
+    text, n = FEEL.record(seconds)
+    return Response(text, mimetype="text/csv",
+                    headers={**_NO_CACHE, "X-Samples": str(n)})
+
+
+@app.post("/api/feel/test")
+def feel_test():
+    """Pretend an event happened, to try the laptop side without
+    handling the robot. Marked test: true wherever it shows."""
+    if FEEL is None:
+        return _fail("the pick-me-up reader is off (--no-feel)", 503)
+    kind = str((request.get_json(silent=True) or {}).get("event", "LIFTED"))
+    if kind not in EVENT_TYPES:
+        return _fail(f"no such event: {kind}", 400, available=list(EVENT_TYPES))
+    return jsonify({"ok": True, "event": for_browser(FEEL.inject(kind))})
 
 
 @app.get("/api/tools")
@@ -338,6 +433,8 @@ def stop():
     deliberate act. With ALWAYS_ARMED the disarm is recorded but does not
     block: the next motion request moves the robot."""
     SAFE.disarm("emergency stop")
+    if FEEL is not None:
+        FEEL.torque_dropped()        # legs go slack: not a pick-up
     if not ARB.available:
         return _fail(f"bus unavailable: {ARB.reason} -- CUT THE SERVO POWER", 503)
     try:
@@ -396,13 +493,15 @@ def _browsable_urls(host, port):
 
 
 def main():
-    global ARB, AGENT, AGENT_REASON
+    global ARB, AGENT, AGENT_REASON, FEEL
     ap = argparse.ArgumentParser(description="CRABORA agentix API")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=5000)
     ap.add_argument("--ports", nargs="+", help="serial ports (default: auto)")
     ap.add_argument("--no-bus", action="store_true",
                     help="do not open the servo bus (UI work with no robot)")
+    ap.add_argument("--no-feel", action="store_true",
+                    help="do not start the pick-me-up reactions reader")
     ap.add_argument("--debug", action="store_true")
     args = ap.parse_args()
 
@@ -414,6 +513,11 @@ def main():
         ARB.start()
     print(f"  servo bus: {'open' if ARB.available else 'UNAVAILABLE'} "
           f"-- {ARB.reason}")
+
+    if not args.no_feel:
+        FEEL = Feel(ARB).start()
+        tools.IMU_SOURCE = FEEL.latest
+        print("  pick-me-up reactions: reader started (voice is on the laptop)")
 
     try:
         from agent import build_agent

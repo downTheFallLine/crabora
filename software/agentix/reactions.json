@@ -1,0 +1,114 @@
+{
+  "_help": [
+    "What Crabora says when it is picked up, shaken, flipped... Edit freely.",
+    "Each event has: label (shown in the web UI), lines (one is picked at random),",
+    "grumpy (used instead once it has been handled a lot), sound, urgent.",
+    "sound is one of: wheee, squeak, boing, bonk, chime, sad, uhoh, or null for none.",
+    "urgent: true means it waits for the laptop to finish talking instead of being skipped.",
+    "Saved changes are picked up on the next event -- no restart.",
+    "Lines are spoken by the laptop: the robot itself has no speaker."
+  ],
+  "grumpy_after": 4,
+  "mood_half_life_s": 60,
+  "lonely_after_s": 900,
+  "events": {
+    "LIFTED": {
+      "label": "Picked up!",
+      "sound": "wheee",
+      "lines": [
+        "Whoa! Put me down!",
+        "I'm flying!",
+        "Hey! My feet aren't touching anything!",
+        "Up, up and away!",
+        "Careful, I'm a delicate crab!"
+      ],
+      "grumpy": [
+        "Again? I just got down!",
+        "I am not a toy. Okay, I am a little bit a toy.",
+        "Put. Me. Down."
+      ]
+    },
+    "SET_DOWN": {
+      "label": "Set down",
+      "sound": "chime",
+      "lines": [
+        "Thanks!",
+        "Ahh, solid ground.",
+        "Six feet on the floor. Much better.",
+        "That was fun. Let's do it again!"
+      ],
+      "grumpy": [
+        "Finally.",
+        "My legs are still wobbly."
+      ]
+    },
+    "TILTED": {
+      "label": "Tilted",
+      "sound": "uhoh",
+      "lines": [
+        "Whoa, I'm leaning!",
+        "Which way is up?",
+        "I'm sliding!"
+      ]
+    },
+    "UPSIDE_DOWN": {
+      "label": "Upside down!",
+      "sound": "sad",
+      "urgent": true,
+      "lines": [
+        "Help! I'm a turtle!",
+        "Everything is upside down!",
+        "My legs are pointing at the sky!"
+      ],
+      "grumpy": [
+        "Not upside down again!",
+        "Crabs do not belong this way up!"
+      ]
+    },
+    "SHAKEN": {
+      "label": "Shaken",
+      "sound": "boing",
+      "lines": [
+        "I'm getting dizzy!",
+        "Shake, shake, shake!",
+        "My servos are rattling!"
+      ],
+      "grumpy": [
+        "Stop shaking me!",
+        "I think I'm going to be seasick."
+      ]
+    },
+    "SPUN": {
+      "label": "Spun round",
+      "sound": "wheee",
+      "lines": [
+        "Wheee! I'm spinning!",
+        "Round and round!",
+        "The room is going in circles!"
+      ]
+    },
+    "TAPPED": {
+      "label": "Tapped",
+      "sound": "bonk",
+      "lines": [
+        "Hey, that tickles!",
+        "Who's there?",
+        "Knock knock!",
+        "Ow! Just kidding."
+      ],
+      "grumpy": [
+        "Stop poking me!",
+        "I felt that!"
+      ]
+    },
+    "LONELY": {
+      "label": "Lonely",
+      "sound": "squeak",
+      "lines": [
+        "Anybody there?",
+        "I'm bored. Pick me up?",
+        "Hello? Is anyone going to play with me?"
+      ]
+    }
+  }
+}

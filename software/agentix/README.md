@@ -35,6 +35,9 @@ than asking the model how the robot is.
 | `arbiter.py` | the only thing that touches the servo bus. One lock, ports held open, and `emergency_stop()` |
 | `tools.py` | what the agent may call. Read-only in phase 1 |
 | `camera.py` | the USB webcam: MJPEG over V4L2, standard library only, one owner |
+| `feel.py` | pick-me-up reactions: IMU (+ servo currents) -> LIFTED, SHAKEN, UPSIDE_DOWN... events, and the event hub `/api/events` streams from |
+| `reactions.json` | what it says for each event. Meant to be edited by hand (by kids); reloaded on the next event |
+| `test_feel.py` | offline tests for feel.py: made-up traces, no robot (`python3 agentix/test_feel.py`) |
 | `app.py` | Flask API, and serves `web/` during development |
 | `web/` | the UI: chat pane plus a fixed control strip |
 
@@ -66,6 +69,10 @@ so rather than failing.
 | `GET /api/camera.jpg` | one fresh frame |
 | `GET /api/camera.mjpg` | live view, multipart MJPEG at ~8 frames/s |
 | `POST /api/chat` | natural language in, answer out |
+| `GET /api/feel` | pick-me-up reader: running, state, event counts, errors |
+| `GET /api/events` | server-sent events: each reaction as it happens (resumes with Last-Event-ID) |
+| `POST /api/feel/record` | `{"seconds": 8}` -> raw IMU + currents as CSV (`utils/record_handling.py` drives it) |
+| `POST /api/feel/test` | `{"event": "LIFTED"}` -> a pretend reaction, to try the laptop side with no robot |
 | `POST /api/stop` | **emergency stop** |
 
 ## The agent
@@ -312,3 +319,34 @@ it at all -- so the context is checked *before* the constructor. Testing
 the other way round reports "no such feature" on a browser that has the
 feature and is only objecting to http, which sends you looking for the
 wrong fix.
+
+## Pick-me-up reactions
+
+Lift, shake, tip or flip Crabora and the web page says something about
+it. **The robot has no speaker: all audio is on the laptop** (Tom,
+2026-11-29). `feel.py` runs inside this service, reads the IMU at
+100 Hz, and turns it into events; the Pi picks a line from
+`reactions.json` (so every open page says the same thing) and streams
+it to browsers at `/api/events`. In the Level pane, tick **Say reactions
+out loud** -- that is also the one click a browser needs before it will
+make sound. The page plays a little sound at once, then says the line.
+
+- It never talks over a reply. Upside down waits for the reply to end;
+  everything else is skipped.
+- In a Talk conversation only the sound plays, or the microphone would
+  hear the line and send it as a question.
+- While a motion runs (and 2 s after) only UPSIDE_DOWN and a lift by
+  leg current are reported. Lifted mid-walk asks the walk to stop.
+- With no page open, nothing is said; events still show in the feed
+  next time a page connects.
+
+**The thresholds in `feel.py` are first guesses.** Record each handling
+and tune from the traces:
+
+```bash
+python3 utils/record_handling.py --list
+python3 utils/record_handling.py lift --host <pi>
+```
+
+Each run saves a CSV in `doc/imu-logs/` and prints what feel.py fired.
+No robot handy? `curl -X POST <pi>:5000/api/feel/test -H 'Content-Type: application/json' -d '{"event":"UPSIDE_DOWN"}'`.

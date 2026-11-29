@@ -103,6 +103,19 @@
         <div class="tilt-detail" id="tilt-detail">waiting…</div>
       </div>
     </section>
+    <!-- Pick-me-up reactions (feel.py). The robot has no speaker, so
+         THIS page says the lines: the switch turns that on, and doubles
+         as the click a browser needs before it will make any sound. The
+         feed shows events whether or not the sound is on. -->
+    <section class="pane-body feel" id="feel" aria-label="Pick-me-up reactions">
+      <div class="feel-head">
+        <label class="feel-switch">
+          <input type="checkbox" id="react-sound"> Say reactions out loud
+        </label>
+        <span class="feel-hint" id="feel-hint">connecting…</span>
+      </div>
+      <ol class="feel-feed" id="feel-feed"></ol>
+    </section>
   </details>
 
   <!-- One leg, animated: side view in the leg's own vertical plane

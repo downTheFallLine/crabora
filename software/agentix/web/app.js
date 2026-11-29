@@ -998,6 +998,21 @@ if (canSpeak) {
  * utterance after about 15 s and then never fires its end event, which
  * would leave a conversation waiting forever. The poll is the backstop
  * for the same bug -- if nothing is speaking or queued, it is done. */
+// One utterance in the chosen voice. Shared by replies and reactions.
+function voiced(text) {
+  const u = new SpeechSynthesisUtterance(text);
+  if (chosen) {
+    u.voice = chosen.voice;
+    u.lang = chosen.voice.lang;
+    u.rate = chosen.rate;
+    u.pitch = chosen.pitch;
+  } else {
+    u.rate = 1.0;
+    u.pitch = 0.9;      // a shade below default; it is a robot
+  }
+  return u;
+}
+
 function speak(text) {
   if (!canSpeak || !text) return Promise.resolve();
   window.speechSynthesis.cancel();
@@ -1012,16 +1027,7 @@ function speak(text) {
       resolve();
     };
     parts.forEach((p, i) => {
-      const u = new SpeechSynthesisUtterance(p.trim());
-      if (chosen) {
-        u.voice = chosen.voice;
-        u.lang = chosen.voice.lang;
-        u.rate = chosen.rate;
-        u.pitch = chosen.pitch;
-      } else {
-        u.rate = 1.0;
-        u.pitch = 0.9;      // a shade below default; it is a robot
-      }
+      const u = voiced(p.trim());
       if (i === parts.length - 1) { u.onend = finish; u.onerror = finish; }
       window.speechSynthesis.speak(u);
     });
@@ -1194,6 +1200,155 @@ $("eye-look").addEventListener("click", async () => {
 
 if (eyeOn && paneOpen("pane-eye")) eyeStart();
 else eyeStop(eyeOn ? "paused" : "camera off");
+
+/* ---------------- pick-me-up reactions ----------------
+ * The robot has no speaker, so this page is its voice. feel.py on the
+ * Pi notices being lifted, shaken, flipped..., picks a line, and pushes
+ * it here over /api/events (server-sent events: unlike a timer poll, an
+ * open stream still delivers in a background tab). This page plays a
+ * sound at once and then says the line.
+ *
+ * Rules, so reactions never make a mess of a conversation:
+ *   - a reaction never cuts off a reply. If one is being spoken, the
+ *     reaction is dropped -- unless it is urgent (upside down), which
+ *     waits for the reply to finish.
+ *   - in a Talk conversation, only the sound plays: a spoken line would
+ *     be heard by the microphone and sent as the next question.
+ *   - anything over 2 s old is not said (a reconnect after a Wi-Fi blip
+ *     must not replay stale lines). Ages come from the Pi, so the two
+ *     clocks need not agree.
+ *
+ * Browsers will not make a sound until the page has been clicked. The
+ * switch is that click; if it was left on from last time, the first
+ * click anywhere on the page unlocks it.
+ */
+const REACT_KEY = "crabora.reactions";
+const REACT_MAX_AGE_S = 2;
+const FEED_MAX = 8;
+let reactSound = false, audioCtx = null;
+try { reactSound = localStorage.getItem(REACT_KEY) === "on"; } catch { /* blocked */ }
+$("react-sound").checked = reactSound;
+
+const audioUnlocked = () => !!audioCtx && audioCtx.state === "running";
+
+function unlockAudio() {
+  if (audioUnlocked()) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  const first = !audioCtx;
+  if (first) audioCtx = new AC();
+  audioCtx.resume().then(feelHint, feelHint);
+  // Safari and Chrome both want speech started from a gesture once,
+  // too; an empty utterance does it silently.
+  if (first && canSpeak) window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+}
+document.addEventListener("pointerdown", () => { if (reactSound) unlockAudio(); });
+document.addEventListener("keydown", () => { if (reactSound) unlockAudio(); });
+
+$("react-sound").addEventListener("change", (e) => {
+  reactSound = e.target.checked;
+  try { localStorage.setItem(REACT_KEY, reactSound ? "on" : "off"); } catch { /* blocked */ }
+  if (reactSound) unlockAudio();
+  feelHint();
+});
+
+let feelLive = false;
+function feelHint() {
+  const h = $("feel-hint");
+  let text = "", warn = false;
+  if (!feelLive) { text = "not connected to the robot"; warn = true; }
+  else if (!reactSound) text = "showing only";
+  else if (!audioUnlocked()) { text = "click anywhere to let this page make sounds"; warn = true; }
+  else text = "this laptop is Crabora's voice";
+  h.textContent = text;
+  h.classList.toggle("warn", warn);
+}
+
+/* Little sounds, made on the spot with Web Audio -- no files to load,
+ * so they start instantly, ahead of the speech (which can take half a
+ * second to begin). Names match "sound" in reactions.json. */
+function tone(type, f0, f1, t0, dur, vol = 0.18) {
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t0);
+  o.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.02);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g).connect(audioCtx.destination);
+  o.start(t0);
+  o.stop(t0 + dur + 0.05);
+}
+const SFX = {
+  wheee:  (t) => tone("sine", 300, 1400, t, 0.55),
+  squeak: (t) => { tone("square", 900, 1600, t, 0.08, 0.08); tone("square", 1100, 1800, t + 0.1, 0.08, 0.08); },
+  boing:  (t) => { for (let i = 0; i < 4; i++) tone("sine", 220 - i * 30, 110, t + i * 0.09, 0.12); },
+  bonk:   (t) => tone("triangle", 180, 60, t, 0.18, 0.3),
+  chime:  (t) => { tone("sine", 880, 880, t, 0.35, 0.12); tone("sine", 1320, 1320, t + 0.12, 0.45, 0.1); },
+  sad:    (t) => { tone("sawtooth", 440, 415, t, 0.3, 0.07); tone("sawtooth", 415, 330, t + 0.32, 0.6, 0.07); },
+  uhoh:   (t) => { tone("sine", 660, 640, t, 0.18); tone("sine", 520, 500, t + 0.22, 0.28); },
+};
+function playSfx(name) {
+  if (!audioUnlocked() || !SFX[name]) return;
+  SFX[name](audioCtx.currentTime + 0.01);
+}
+
+const replyTalking = () => canSpeak &&
+  (window.speechSynthesis.speaking || window.speechSynthesis.pending);
+let reactionWaiting = null;
+
+function sayReaction(ev) {
+  if (!reactSound || !audioUnlocked()) return;
+  if (ev.age_s > REACT_MAX_AGE_S) return;
+  if (replyTalking()) {
+    if (!ev.urgent) return;                     // never talk over a reply
+    reactionWaiting = ev;                       // newest urgent one wins
+    const wait = setInterval(() => {
+      if (replyTalking()) return;
+      clearInterval(wait);
+      const next = reactionWaiting;
+      reactionWaiting = null;
+      if (next) sayReaction({ ...next, age_s: 0 });
+    }, 250);
+    return;
+  }
+  playSfx(ev.sound);
+  if (talkMode || !canSpeak || !ev.line) return; // the mic would hear it
+  window.speechSynthesis.speak(voiced(ev.line));
+}
+
+function addFeed(ev) {
+  const feed = $("feel-feed");
+  const li = el("li", "fresh");
+  const now = new Date(Date.now() - (ev.age_s || 0) * 1000);
+  li.appendChild(el("span", "when", now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })));
+  li.appendChild(el("span", "what", ev.label || ev.event));
+  if (ev.test) li.appendChild(el("span", "test", "test"));
+  if (ev.line) li.appendChild(el("span", "line", `“${ev.line}”`));
+  feed.prepend(li);
+  while (feed.children.length > FEED_MAX) feed.lastChild.remove();
+}
+
+function connectFeel() {
+  if (!window.EventSource) {
+    $("feel-hint").textContent = "this browser cannot receive reactions";
+    return;
+  }
+  // EventSource reconnects by itself and sends Last-Event-ID, so the Pi
+  // resumes where it left off.
+  const es = new EventSource("/api/events");
+  es.onopen = () => { feelLive = true; feelHint(); };
+  es.onerror = () => { feelLive = false; feelHint(); };
+  es.addEventListener("reaction", (m) => {
+    let ev;
+    try { ev = JSON.parse(m.data); } catch { return; }
+    addFeed(ev);
+    paneSum("sum-tilt", `${ev.label || ev.event}${ev.line ? ` — “${ev.line}”` : ""}`);
+    sayReaction(ev);
+  });
+}
+feelHint();
+connectFeel();
 
 refreshLights();
 setInterval(refreshLights, 10000);

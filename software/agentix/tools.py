@@ -267,25 +267,38 @@ def foot_positions(arbiter):
     }
 
 
+# Set by app.py to feel.Feel.latest when the pick-me-up reader is running,
+# so the IMU has one reader rather than this opening its own every poll.
+IMU_SOURCE = None
+
+
+def _imu_result(r, note):
+    return {
+        "fitted": True,
+        "roll_deg": round(r.roll_deg, 1),
+        "pitch_deg": round(r.pitch_deg, 1),
+        "g_total": round(r.g_total, 3),
+        "still": r.is_still,
+        "temp_c": round(r.temp_c, 1),
+        "note": note,
+    }
+
+
 def imu_state(arbiter=None):
     """Tilt and heading, if an IMU is fitted. Independent of the servo bus."""
+    if IMU_SOURCE is not None:
+        r = IMU_SOURCE()
+        if r is not None:
+            return _imu_result(r, "from the pick-me-up reader (feel.py)")
     try:
         from imu_lib import Imu, ImuError
     except ImportError as e:
         return {"fitted": False, "error": f"imu_lib unavailable: {e}"}
     try:
         with Imu() as imu:
-            r = imu.read()
-            return {
-                "fitted": True,
-                "roll_deg": round(r.roll_deg, 1),
-                "pitch_deg": round(r.pitch_deg, 1),
-                "g_total": round(r.g_total, 3),
-                "still": r.is_still,
-                "temp_c": round(r.temp_c, 1),
-                "note": ("heading needs zero_gyro() at startup and is not "
-                         "tracked by this read-only call"),
-            }
+            return _imu_result(imu.read(),
+                               "heading needs zero_gyro() at startup and is "
+                               "not tracked by this read-only call")
     except Exception as e:                            # noqa: BLE001
         return {"fitted": False, "error": f"{type(e).__name__}: {e}"}
 
