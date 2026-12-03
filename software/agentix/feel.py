@@ -30,7 +30,7 @@ How "lifted" is told:
   - standing under torque: the leg currents collapse when no foot
     carries weight. Far the strongest tell, and immune to bounces.
   - sitting or limp: a disturbance from rest that pushes upward
-    (az above 1 g) and keeps going. A tap pushes too, but settles
+    (az above the learned resting az) and keeps going. A tap pushes too, but settles
     within a fraction of a second, which is how the two are split.
 
 Its own motion would look like all of these, so while a motion runs
@@ -65,15 +65,22 @@ RETRY_IMU_S = 10.0
 
 # First guesses -- see the module docstring. Units in the names.
 THRESHOLDS = {
-    # still = gravity only, nothing turning
-    "still_g": 0.06,             # |g| within this of 1.0
+    # still = gravity only, nothing turning. Gravity is measured against
+    # the robot's own resting reading (this MPU-6050 sits at ~1.035 g,
+    # not 1.000), learned while the gyro is quiet.
+    "still_g": 0.06,             # |g| within this of the resting |g|
+    "rest_learn_tau_s": 2.0,     # how slowly the resting reading follows
+    "rest_learn_max_g": 0.15,    # only learn while |g| is this close to 1
     "still_rate": 3.0,           # deg/s, gyro zeroed
     "still_rate_unzeroed": 10.0, # deg/s, if zero_gyro() has not worked yet
     "rest_s": 1.0,               # still this long = resting
     "cooldown_s": 2.5,           # same event again no sooner than this
 
     # lifted from rest, by feel
-    "lift_up_g": 0.15,           # az above 1 g by this during the disturbance
+    # Tuned 2026-12-03 from doc/imu-logs/20261203-161359-lift-limp.csv:
+    # a brisk lift peaked +0.14 g over resting az, a gentle one +0.08 g
+    # (missed at the old 0.15). Resting noise is about +-0.02 g.
+    "lift_up_g": 0.06,           # az above resting az by this during the disturbance
     "lift_confirm_s": 0.35,      # and still moving this long after it began
     "handled_after_s": 0.8,      # moved about this long, no lift = handled quietly
 
@@ -129,6 +136,9 @@ class Detector:
         self.still_since = None
         self.dist_start = None        # a disturbance that began at rest
         self.dist_up = 0.0
+        self.rest_g = 1.0             # resting |g| and az, learned
+        self.rest_az = 1.0
+        self.last_t = None
         self.win = collections.deque()
         self.last_fire = {}
         self.upside = False
@@ -162,7 +172,16 @@ class Detector:
         g = math.sqrt(ax * ax + ay * ay + az * az)
         rate = math.sqrt(gx * gx + gy * gy + gz * gz)
         still_rate = th["still_rate"] if zeroed else th["still_rate_unzeroed"]
-        still = abs(g - 1.0) < th["still_g"] and rate < still_rate
+        # Learn the resting reading while nothing turns and it's level-ish
+        # and upright. Slow, so a lift's push barely moves it.
+        dt = 0.0 if self.last_t is None else max(0.0, t - self.last_t)
+        self.last_t = t
+        if (rate < still_rate and abs(g - 1.0) < th["rest_learn_max_g"]
+                and az > th["setdown_az"] and not moving):
+            k = min(1.0, dt / th["rest_learn_tau_s"])
+            self.rest_g += k * (g - self.rest_g)
+            self.rest_az += k * (az - self.rest_az)
+        still = abs(g - self.rest_g) < th["still_g"] and rate < still_rate
 
         self.win.append((t, g, rate, gx, gy, gz))
         while self.win and self.win[0][0] < t - th["window_s"]:
@@ -253,9 +272,9 @@ class Detector:
                 self.load_base = statistics.median(self.rest_amps)
             if self.dist_start is None:
                 if not still:
-                    self.dist_start, self.dist_up = t, az - 1.0
+                    self.dist_start, self.dist_up = t, az - self.rest_az
             else:
-                self.dist_up = max(self.dist_up, az - 1.0)
+                self.dist_up = max(self.dist_up, az - self.rest_az)
                 if still_for >= th["tap_settle_s"]:
                     length = self.still_since - self.dist_start
                     if length <= th["tap_max_s"]:

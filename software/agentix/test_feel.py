@@ -162,6 +162,54 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(tr.kinds.count("TAPPED"), 1)
 
 
+    def test_offset_sensor_still_says_nothing(self):
+        # This MPU-6050 rests at ~1.035 g; a gentle +0.08 g lift on top
+        # of that must still count, and resting noise must not.
+        rng = random.Random(2)
+        tr = Trace().run(5, lambda t, i: dict(
+            az=1.035 + rng.gauss(0, 0.01), gx=rng.gauss(0, 0.3)))
+        self.assertEqual(tr.kinds, [])
+        tr.run(0.4, lambda t, i: dict(az=1.115, gx=30))
+        tr.run(1.0, lambda t, i: dict(az=1.035 + 0.03 * math.sin(20 * t),
+                                      gy=18 * math.sin(9 * t)))
+        self.assertEqual(tr.kinds, ["LIFTED"])
+
+
+# Real traces from the robot (utils/record_handling.py). Skipped if the
+# logs are not in this checkout.
+LOGS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                    "..", "..", "doc", "imu-logs")
+
+
+def replay(name):
+    import csv
+    path = os.path.join(LOGS, name)
+    if not os.path.exists(path):
+        raise unittest.SkipTest(f"no log {name}")
+    d, fired = Detector(), []
+    with open(path) as f:
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        amps = float(r["amps_total"]) if r["amps_total"] else None
+        for e in d.feed(float(r["t_s"]), float(r["ax_g"]), float(r["ay_g"]),
+                        float(r["az_g"]), float(r["gx_dps"]),
+                        float(r["gy_dps"]), float(r["gz_dps"]),
+                        amps=amps, amps_n=int(r["amps_servos"] or 0),
+                        amps_max=float(r["amps_max"]) if r["amps_max"] else None,
+                        moving=bool(r["motion"])):
+            fired.append(e)
+    return fired
+
+
+class RecordedTraceTests(unittest.TestCase):
+    def test_sitting_still_limp(self):
+        self.assertEqual(replay("20261203-161211-lift-limp.csv"), [])
+
+    def test_two_lifts_limp_brisk_and_gentle(self):
+        self.assertEqual(replay("20261203-161359-lift-limp.csv"),
+                         ["LIFTED", "SET_DOWN", "LIFTED", "SET_DOWN"])
+
+
 class ReactorTests(unittest.TestCase):
     def _table(self, data):
         f = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
