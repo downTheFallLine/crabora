@@ -112,6 +112,16 @@ sed -e "s|__USER__|${RUN_USER}|g" \
 sudo install -o root -g root -m 0644 "${tmp_unit}" "/etc/systemd/system/${UNIT_NAME}"
 rm -f "${tmp_unit}"
 
+# --- keep automatic updates from restarting it ------------------------
+# Ubuntu's unattended upgrades run needrestart, which restarts services
+# using an updated library -- this one included, mid-session, dropping
+# every browser. Exclude it; it picks the libraries up at the next reboot.
+if [[ -d /etc/needrestart/conf.d ]]; then
+    sudo install -o root -g root -m 0644 "${APPDIR}/needrestart-crabora.conf" \
+        /etc/needrestart/conf.d/50-crabora.conf
+    echo "  needrestart: ${UNIT_NAME} will not be restarted by automatic updates"
+fi
+
 sudo systemctl daemon-reload
 sudo systemctl enable "${UNIT_NAME}" >/dev/null
 sudo systemctl restart "${UNIT_NAME}"

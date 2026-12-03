@@ -139,6 +139,14 @@ restart   sudo systemctl restart crabora-agentix
 disable   sudo systemctl disable --now crabora-agentix
 ```
 
+**Automatic updates do not restart it.** Ubuntu's unattended upgrades run
+`needrestart`, which restarts every service using an updated library.
+On 2026-12-03 that restarted this one twice in 12 minutes mid-session,
+dropping every browser (reactions went silent). The installer copies
+`needrestart-crabora.conf` to `/etc/needrestart/conf.d/50-crabora.conf`
+to exclude it; it picks up new libraries at the next reboot or manual
+restart. Updates themselves still install.
+
 **Stop the service before running a gait program by hand.** They cannot
 share the bus, and the gait programs now *refuse to start* while it is
 up rather than warning and continuing.
