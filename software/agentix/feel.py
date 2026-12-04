@@ -395,11 +395,19 @@ class Events:
     def __init__(self, keep=50):
         self._buf = collections.deque(maxlen=keep)
         self._cond = threading.Condition()
-        self._next = 1
+        # Ids keep rising across restarts: a browser reconnects with
+        # Last-Event-ID from the previous run, and ids that restarted at 1
+        # sat below it, so that tab heard nothing until the new run had
+        # outnumbered the old one (seen 2026-12-03 after a reboot). Each id
+        # is the clock in ms (or one more than the last, in a burst), so a
+        # later run always starts above an earlier one -- a restart takes
+        # seconds.
+        self._next = int(time.time() * 1000)
         self.listeners = 0
 
     def publish(self, kind, **fields):
         with self._cond:
+            self._next = max(self._next, int(time.time() * 1000))
             ev = {"id": self._next, "type": kind, "mono": time.monotonic(),
                   **fields}
             self._next += 1

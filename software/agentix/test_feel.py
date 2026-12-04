@@ -13,6 +13,7 @@ import os
 import random
 import sys
 import tempfile
+import time
 import json
 import unittest
 
@@ -257,6 +258,18 @@ class EventsTests(unittest.TestCase):
         self.assertEqual(hub.wait(hub.last_id, timeout=0.05), [])
         self.assertIn("age_s", for_browser(a))
         self.assertNotIn("mono", for_browser(a))
+
+    def test_ids_keep_rising_across_restarts(self):
+        # A tab reconnects with the last id it saw from the old run; the
+        # new run's events must still come after it.
+        old = Events()
+        for _ in range(20):
+            seen = old.publish("reaction", event="TAPPED")["id"]
+        time.sleep(0.05)                     # a restart takes seconds
+        new = Events()                       # service restarted
+        ev = new.publish("reaction", event="LIFTED")
+        self.assertGreater(ev["id"], seen)
+        self.assertEqual([e["event"] for e in new.after(seen)], ["LIFTED"])
 
 
 if __name__ == "__main__":
