@@ -123,6 +123,11 @@ python3 flamingo/flamingo.py --already-up   # lift leg 2's foot, pause, lower it
 ./dance/dance_forever.sh           # loop until Ctrl-C
 ```
 
+`flamingo.py` lifts one foot and waits, so you can see how the robot
+holds on five legs: the first step toward a careful tripod gait. Without
+`--already-up` it runs `stand.py` first. See
+[flamingo/README.md](flamingo/README.md).
+
 `software/walk/` holds the gait work: `proto_walk_*.py` exercise one
 joint type at a time, `tripod_coxa.py` and `tripod_coxa_femur.py` build
 up the tripod gait. `walk.py` walks in any direction with the feet held
@@ -132,7 +137,7 @@ for speed (see [walk/README.md](walk/README.md)).
 ### Measuring power
 
 ```bash
-python3 walk/scurry.py 300 --power-log    # any motion program takes it
+python3 walk/scurry.py 300 --power-log    # most motion programs take it
 python3 utils/power_watch.py --seconds 20 # standing still, after stand.py
 python3 walk/power_log.py logs/power/scurry-20261116-142200.csv  # re-read
 ```
