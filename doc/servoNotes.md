@@ -20,12 +20,18 @@ Coxa is wired upstream to the URT.
 servo-bus connector ports built in, so it natively joins 2 legs' coxa
 cables with no splitter or extra part needed:
 
-- URT-2 #1: legs 1 & 6
-- URT-2 #2: legs 3 & 5
-- URT-2 #3: legs 2 & 4
+- one board: legs 1 & 2
+- one board: legs 3 & 4
+- one board: legs 5 & 6
 
-(paired by adjacency in `LEG_LAYOUT_CW` for shortest cable runs -- the
-software doesn't require this specific pairing)
+(as found by a bus scan 2026-12-08; the software doesn't require this
+specific pairing)
+
+**2026-12-08: coxa IDs 51 and 61 were swapped.** A roll call on the test
+stand (moving one joint at a time in ID order) showed servo 51 on leg 6 and
+61 on leg 5. Their stored IDs were exchanged. Legs 5 and 6 share a board, so
+a bus scan cannot catch this; only watching can. Do a roll call after
+replacing or refitting any servo.
 
 Power is routed into each FE-URT-2 (not a separate power bus); the
 URT-2's bus connectors carry both power and signal downstream to its two

@@ -10,7 +10,10 @@ leg and then waits, so there is only one thing to look at.
 
 **Status (2026-12-08):** run on the robot on leg 2, lifts of 20-55
 degrees and leans of 0-10 mm, no faults. At the defaults the foot ends up
-about 2 inches (50 mm) off the floor, by eye. Legs 1 and 3-6 not tried.
+about 2 inches (50 mm) off the floor, by eye. Leg 2 stepped forward 20
+degrees and leg 4 stepped 30. Leg 6's first step did not count: coxa IDs
+51 and 61 were swapped, so leg 5's coxa turned with its foot planted.
+That is fixed (`doc/servoNotes.md`); leg 6 needs redoing.
 
 ## Running it
 
@@ -128,9 +131,12 @@ sinking evenly (the IMU cannot see that), flex in the printed parts, and
 slack in leg 2's own femur or knee joint, which would let the foot hang
 low. Check leg 2's screws first. Other legs may need a different lift.
 
-The printed roll is NEGATIVE when the body tips toward leg 2, which Tom
-saw by eye. `imu_lib.py` describes roll the other way round, so one of
-its signs needs checking before anything steers by it.
+The printed roll is NEGATIVE when the body tips toward leg 2 (right), and
+pitch is off the same way for legs 4 and 6: every reading points to the
+opposite corner. A roll call confirmed the leg numbers, so the suspect is
+`MOUNT_YAW_DEG = 180` in `imu_lib.py`. Tip the body by hand and check
+before anything steers by it. The sizes are fine; only the direction is
+in doubt.
 
 ## If something goes wrong
 
@@ -157,10 +163,35 @@ If leg 2 looks solid, try `--leg 4` and `--leg 6`. Those three are
 tripod B. Lifting all three together is the next step, and flamingo does
 not do that yet.
 
+## Moving the body: `glide.py`
+
+Flamingo moves a foot and leaves the body still. `glide.py` does the
+opposite: all six feet stay planted and the body slides forward over
+them. It is the half of a step that gets the robot anywhere.
+
+```bash
+.venv/bin/python3 flamingo/glide.py --plan-only   # reads joints, moves nothing
+.venv/bin/python3 flamingo/glide.py               # 30 mm forward, pause, back
+.venv/bin/python3 flamingo/glide.py --stay        # leave the body forward
+```
+
+Turning all the coxas back by the same angle would not work: the legs
+point six ways, so each foot would be pulled a different distance and
+direction. Glide works out separate coxa, femur and tibia angles for each
+leg, from wherever its foot is now, in 5 mm moves.
+
+**Tape a mark beside a couple of feet first.** If a foot leaves its mark,
+a joint or the geometry is off. A sag, a stall or Ctrl-C stops it where it
+is, with six feet down and torque on.
+
+Run on the robot 2026-12-08: 30 mm forward and back with legs 2, 4 and 6
+already swung 30 degrees. No stalls, and the feet stayed on their marks.
+
 ## Tests
 
 ```bash
 python3 flamingo/test_flamingo.py    # simulated servos, no robot needed
+python3 flamingo/test_glide.py
 ```
 
 They check that only the lifted femur and its two neighbours are ever
