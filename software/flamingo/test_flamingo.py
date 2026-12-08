@@ -48,8 +48,10 @@ class FakeBus:
     def read2ByteTxRx(self, port, sid, addr):
         return {g.ADDR_GOAL_POSITION: self.goal[sid],
                 g.ADDR_PRESENT_POSITION: self.pos[sid],
-                g.ADDR_MIN_ANGLE: 2048 - 700,
-                g.ADDR_MAX_ANGLE: 2048 + 1000}[addr], g.COMM_SUCCESS, 0
+                # the real robot's limits, read 2026-12-08
+                g.ADDR_MIN_ANGLE: {1: 1365, 2: 1138, 3: 512}[sid % 10],
+                g.ADDR_MAX_ANGLE: {1: 2731, 2: 2958, 3: 3072}[sid % 10],
+                }[addr], g.COMM_SUCCESS, 0
 
     def write2ByteTxRx(self, port, sid, addr, val):
         self.writes.append((sid, addr, val))
@@ -72,6 +74,7 @@ class FakeBus:
 
 def run(bus, **kw):
     kw.setdefault("hold", 0.3)
+    kw.setdefault("lean", 0)
     return fl.run_flamingo(bus, bus.joints, log=lambda *a: None, **kw)
 
 
@@ -110,7 +113,7 @@ class Lift(unittest.TestCase):
     def test_bus_error_puts_it_down(self):
         with mock.patch.object(fl, "wait", side_effect=g.BusError("x")):
             res = run(self.bus)
-        self.assertIn("bus error", res["stopped"])
+        self.assertEqual(res["stopped"], "x")
         self.assertUpThenHome()
 
     def test_stall_puts_it_down(self):
@@ -121,7 +124,7 @@ class Lift(unittest.TestCase):
         self.assertUpThenHome()
 
     def test_past_the_femur_limit_is_refused(self):
-        self.bus.goal[FEMUR2] = 2048 - 690
+        self.bus.goal[FEMUR2] = 1200
         with self.assertRaises(fl.NotReady):
             run(self.bus)
         self.assertEqual(self.bus.writes, [])
@@ -134,6 +137,95 @@ class Lift(unittest.TestCase):
         os.close(w)
         self.assertIsNone(res["stopped"])
         self.assertUpThenHome()
+
+
+class Lean(unittest.TestCase):
+    def setUp(self):
+        self.bus = FakeBus()
+        self.before = dict(self.bus.goal)
+
+    def test_neighbours_wrap_round(self):
+        self.assertEqual(fl.neighbours(2), [1, 3])
+        self.assertEqual(fl.neighbours(1), [6, 2])
+        self.assertEqual(fl.neighbours(6), [5, 1])
+
+    def test_pushes_down_by_the_amount_asked(self):
+        add = fl.lean_counts(100.0, 6.0)
+        for leg in (1, 3):
+            for d, n in add.items():
+                self.bus.pos[leg * 10 + d] += n
+        h = fl.measure_stance(self.bus, self.bus.joints, g.ALL_LEGS)
+        self.assertAlmostEqual(h[1] - h[2], 6.0, delta=0.5)
+        self.assertAlmostEqual(h[3] - h[2], 6.0, delta=0.5)
+
+    def test_order_and_everything_restored(self):
+        res = run(self.bus, lean=6)
+        self.assertTrue(res["down"])
+        order = [s for s, _ in self.bus.goals()]
+        near = {12, 13, 32, 33}
+        self.assertEqual(set(order[:4]), near)
+        self.assertEqual(order[4:6], [FEMUR2, FEMUR2])
+        self.assertEqual(set(order[6:]), near)
+        self.assertEqual(self.bus.goal, self.before)
+
+    def test_ctrl_c_restores_everything(self):
+        with mock.patch.object(fl, "wait", side_effect=KeyboardInterrupt):
+            run(self.bus, lean=6)
+        self.assertEqual(self.bus.goal, self.before)
+
+    def test_stays_leaned_if_the_foot_will_not_go_down(self):
+        home = self.before[FEMUR2]
+        self.bus.stuck = lambda sid, goal: sid == FEMUR2 and goal == home
+        with mock.patch("stand.MOVE_TIMEOUT", 0.2):
+            res = run(self.bus, lean=6)
+        self.assertFalse(res["down"])
+        self.assertNotEqual(self.bus.goal[12], self.before[12])
+
+
+class Swing(unittest.TestCase):
+    def setUp(self):
+        self.bus = FakeBus()
+        self.home = self.bus.goal[FEMUR2]
+
+    def test_lift_swing_plant(self):
+        res = run(self.bus, swing=20, hold=0.1)
+        self.assertTrue(res["down"])
+        fwd = 2048 + g.to_counts(20)        # right side: CCW is forward
+        self.assertEqual(self.bus.goals(), [
+            (FEMUR2, self.home - g.to_counts(fl.DEFAULT_LIFT)),
+            (21, fwd), (FEMUR2, self.home)])
+
+    def test_left_side_is_mirrored(self):
+        run(self.bus, leg=5, swing=20, hold=0.1)
+        self.assertEqual(self.bus.goal[51], 2048 - g.to_counts(20))
+
+    def test_negative_steps_back(self):
+        run(self.bus, swing=20, hold=0.1)
+        fl.check_standing(self.bus, self.bus.joints, 100.0)
+        run(self.bus, swing=-20, hold=0.1)
+        self.assertEqual(self.bus.goal[21], 2048)
+
+    def test_too_far_is_refused(self):
+        self.bus.goal[21] += g.to_counts(20)
+        with self.assertRaises(fl.NotReady):
+            run(self.bus, swing=20)
+        self.assertEqual(self.bus.writes, [])
+
+    def test_no_swing_if_the_supply_sags(self):
+        self.bus.volts = lambda sid: 5.9
+        run(self.bus, swing=20)
+        self.assertEqual(self.bus.goal[21], 2048)
+        self.assertEqual(self.bus.goal[FEMUR2], self.home)
+
+    def test_stall_mid_swing_plants_where_it_is(self):
+        self.bus.stuck = lambda sid, goal: sid == 21
+        self.bus.pos[21] = 2100
+        with mock.patch("stand.MOVE_TIMEOUT", 0.2):
+            res = run(self.bus, swing=20, hold=0.1)
+        self.assertIn("coxa stalled", res["stopped"])
+        self.assertEqual(self.bus.goal[21], 2100)
+        self.assertEqual(self.bus.goals()[-1], (FEMUR2, self.home))
+        self.assertTrue(res["down"])
 
 
 class Standing(unittest.TestCase):
