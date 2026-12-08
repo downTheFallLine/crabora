@@ -119,6 +119,7 @@ foot actually is, without moving anything.
 python3 turn/turn.py 90            # turn in place, clockwise
 python3 dance/dance.py             # five moves
 python3 scare/scare.py             # rear up on legs 2-5, wave 1 and 6
+python3 flamingo/flamingo.py --already-up   # lift leg 2's foot, pause, lower it
 ./dance/dance_forever.sh           # loop until Ctrl-C
 ```
 
