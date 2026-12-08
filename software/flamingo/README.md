@@ -96,7 +96,22 @@ all the feet step the same way. That is what `glide.py` needs.
 It moves the knee and femur as well as the coxa. A rear leg folds to step
 forward, which makes the foot hang lower, so the femur lifts further to
 make up for it. If a joint stalls part-way, the leg goes back in the air
-and lands where it started. Not yet run on the robot.
+and lands where it started.
+
+## One whole step, one leg at a time
+
+```bash
+F=".venv/bin/python3 flamingo/flamingo.py --already-up"
+$F --leg 2 --step 40;  $F --leg 4 --step 40;  $F --leg 6 --step 40
+.venv/bin/python3 flamingo/glide.py --distance 40 --stay
+$F --leg 1 --step 0;   $F --leg 3 --step 0;   $F --leg 5 --step 0
+```
+
+Three feet go ahead, the body slides over them, and the other three catch
+up (`--step 0` is their normal spot under the body's NEW position). First
+run 2026-12-08: no stalls or faults, supply 7.3 V or better, and every
+joint back at its normal standing angle. Run twice; Tom watched the second
+and it walked the 40 mm well.
 
 ## Where the foot goes
 
@@ -206,14 +221,32 @@ Run on the robot 2026-12-08: 30 mm forward and back with legs 2, 4 and 6
 already swung 30 degrees, twice. No stalls. Tom watched the tape marks:
 the feet stayed in place and the body moved forward and back.
 
+## Standing on three legs: `stool.py`
+
+```bash
+.venv/bin/python3 flamingo/stool.py               # legs 2 4 6 up 10 degrees, 3 s
+.venv/bin/python3 flamingo/stool.py --lift 30 --hold 5
+```
+
+Lifts a whole tripod together, holds, and puts it back. No stepping. It
+asks whether the other three legs and the servo supply can hold the robot
+on their own, which a tripod gait needs at every step.
+
+The femurs rise 5 degrees at a time so the weight moves over gradually.
+After each bit, and all through the hold, it checks the standing legs and
+puts the feet down if the supply sags, a servo draws over 1.5 A, or a joint
+droops more than 9 degrees. Power is logged to `logs/power/`. Work up from
+a small lift, with hands ready to catch the body.
+
 ## Tests
 
 ```bash
 python3 flamingo/test_flamingo.py    # simulated servos, no robot needed
 python3 flamingo/test_glide.py
+python3 flamingo/test_stool.py
 ```
 
-`feet.py` is the geometry both tools share.
+`feet.py` is the geometry flamingo and glide share.
 
 They check that only the lifted femur and its two neighbours are ever
 commanded, in the right order, that every failure above sends them home, and that it refuses to lift from a limp, low or
