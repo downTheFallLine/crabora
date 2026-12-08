@@ -20,6 +20,7 @@ except ImportError:                       # a Mac without the servo SDK
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import flamingo as fl  # noqa: E402
 import gait_lib as g  # noqa: E402
+from pose import foot_in_body_frame  # noqa: E402
 from stand import pose_counts  # noqa: E402
 
 FEMUR2 = 22
@@ -150,11 +151,15 @@ class Lean(unittest.TestCase):
         self.assertEqual(fl.neighbours(6), [5, 1])
 
     def test_pushes_down_by_the_amount_asked(self):
-        add = fl.lean_counts(100.0, 6.0)
-        for leg in (1, 3):
-            for d, n in add.items():
-                self.bus.pos[leg * 10 + d] += n
-        h = fl.measure_stance(self.bus, self.bus.joints, g.ALL_LEGS)
+        seen = {}
+
+        def peek(*_a):
+            seen.update(fl.measure_stance(self.bus, self.bus.joints,
+                                          g.ALL_LEGS))
+        with mock.patch.object(fl, "wait", side_effect=peek):
+            run(self.bus, lean=6, lift=5)
+        h = dict(seen)
+        h[2] = fl.measure_stance(self.bus, self.bus.joints, g.ALL_LEGS)[2]
         self.assertAlmostEqual(h[1] - h[2], 6.0, delta=0.5)
         self.assertAlmostEqual(h[3] - h[2], 6.0, delta=0.5)
 
@@ -226,6 +231,54 @@ class Swing(unittest.TestCase):
         self.assertEqual(self.bus.goal[21], 2100)
         self.assertEqual(self.bus.goals()[-1], (FEMUR2, self.home))
         self.assertTrue(res["down"])
+
+
+class Step(unittest.TestCase):
+    def foot(self, bus, leg, regs=None):
+        regs = regs or bus.goal
+        p = fl.pose_of({d: regs[leg * 10 + d] for d, _ in fl.JOINTS})
+        return foot_in_body_frame(leg, p["coxa"], p["femur"], p["tibia"])
+
+    def test_every_leg_lands_straight_ahead(self):
+        for leg in g.ALL_LEGS:
+            with self.subTest(leg=leg):
+                bus = FakeBus()
+                x0, y0, z0 = self.foot(bus, leg)
+                res = run(bus, leg=leg, step=40, hold=0)
+                self.assertTrue(res["down"])
+                x, y, z = self.foot(bus, leg)
+                self.assertAlmostEqual(x - x0, 40, delta=0.6)
+                self.assertAlmostEqual(y, y0, delta=0.6)
+                self.assertAlmostEqual(z, z0, delta=0.6)
+
+    def test_never_lower_in_the_air_than_the_lift(self):
+        for leg in g.ALL_LEGS:
+            for step in (-40, 40, 60):
+                air, _ = fl.step_goals(leg, 100.0, step, fl.DEFAULT_LIFT)
+                p = fl.pose_of(air)
+                z = foot_in_body_frame(leg, p["coxa"], p["femur"],
+                                       p["tibia"])[2]
+                rise, _out = fl.foot_rise(100.0, fl.DEFAULT_LIFT)
+                self.assertGreater(z, -100.0 + rise - 1.0)
+
+    def test_zero_undoes_a_swing(self):
+        bus = FakeBus()
+        before = dict(bus.goal)
+        run(bus, swing=30, hold=0)
+        run(bus, step=0, hold=0)
+        for sid in before:
+            self.assertAlmostEqual(bus.goal[sid], before[sid], delta=1)
+
+    def test_stall_goes_back_then_down(self):
+        bus = FakeBus()
+        before = dict(bus.goal)
+        bus.stuck = lambda sid, goal: sid == 21 and goal != before[21]
+        with mock.patch("stand.MOVE_TIMEOUT", 0.2):
+            res = run(bus, step=40, hold=0)
+        self.assertIn("coxa stalled", res["stopped"])
+        self.assertTrue(res["down"])
+        self.assertEqual(bus.goal, before)
+        self.assertEqual(bus.goals()[-1], (FEMUR2, before[FEMUR2]))
 
 
 class Standing(unittest.TestCase):

@@ -45,50 +45,26 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from feet import hold_foot, pose_of  # noqa: E402
 from flamingo import (  # noqa: E402
     DEFAULT_HEIGHT, DEFAULT_MIN_VOLTS, JOINTS, LOADED_TOLERANCE, NotReady,
     SupplyGuard, check_standing, clamp, move_group, open_tilt, wait,
 )
 from gait_lib import (  # noqa: E402
-    ALL_LEGS, BODY_TO_COXA_AXIS, CENTER_POSITION, COXA_RADIAL, COXA_TANGENT,
-    COXA_VERTICAL, FEMUR_JOINT_DIGIT, LEG_BEARING,
+    ALL_LEGS, FEMUR_JOINT_DIGIT,
     ADDR_GOAL_POSITION, ADDR_GOAL_SPEED, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE,
     BusError, PacketHandler,
-    confirm, delta_degrees, find_joints, find_urt_devices, open_ports, read2,
+    confirm, find_joints, find_urt_devices, open_ports, read2,
     read_status, require_bus_free, write2,
 )
-from pose import Unreachable, foot_in_body_frame, leg_ik  # noqa: E402
+from pose import Unreachable  # noqa: E402
 from stand import pose_counts  # noqa: E402
-from walk import DEFAULT_COXA_LIMIT, _normalise  # noqa: E402
+from walk import DEFAULT_COXA_LIMIT  # noqa: E402
 
 DEFAULT_DISTANCE = 30.0  # mm
 MAX_DISTANCE = 60.0
 STEP = 5.0               # mm of body travel per move
 DEFAULT_SPEED = 150      # steps/s
-
-
-def pose_of(counts):
-    """{joint digit: counts} -> pose degrees; undoes stand.pose_counts."""
-    sign = {"coxa": 1, "femur": -1, "tibia": -1}
-    return {name: sign[name] * delta_degrees(counts[d] - CENTER_POSITION)
-            for d, name in JOINTS}
-
-
-def hold_foot(leg, pose, forward):
-    """The pose that keeps this leg's foot on its spot once the body has
-    moved `forward` mm. Raises Unreachable."""
-    x, y, z = foot_in_body_frame(leg, pose["coxa"], pose["femur"],
-                                 pose["tibia"])
-    x -= forward                 # the body goes forward, the foot stays
-    phi = -math.radians(LEG_BEARING[leg])
-    vx = x - BODY_TO_COXA_AXIS * math.cos(phi)
-    vy = y - BODY_TO_COXA_AXIS * math.sin(phi)
-    # The leg's plane passes COXA_TANGENT to one side of the coxa axis.
-    reach = math.sqrt(vx * vx + vy * vy - COXA_TANGENT ** 2)
-    coxa = _normalise(math.degrees(
-        math.atan2(vy, vx) - math.atan2(COXA_TANGENT, reach) - phi))
-    femur, tibia = leg_ik(out=reach - COXA_RADIAL, down=COXA_VERTICAL - z)
-    return {"coxa": coxa, "femur": femur, "tibia": tibia}
 
 
 def plan(home, limits, distance):

@@ -35,6 +35,7 @@ sudo systemctl start crabora-agentix               # when finished
 | `--lift DEG` | how far the femur turns, 5-60 | 55 |
 | `--lean MM` | how far the two neighbours push down first, 0-15 | 10 |
 | `--swing DEG` | turn the raised leg before planting it: + front, - back | 0 (straight down) |
+| `--step MM` | land the foot this far straight ahead of its normal spot, up to 60 either way | off |
 | `--hold SEC` | pause this long instead of waiting for Enter | wait for Enter |
 | `--speed N` | femur speed, 150-600 steps/s | 200 |
 | `--height MM` | standing height | 100 |
@@ -79,6 +80,23 @@ to where the leg is now, so the same number negative steps it back. It
 refuses to leave a coxa more than 30 degrees off centre, half the gap to
 the next leg. If the coxa stalls or you press Ctrl-C part-way, the foot
 goes down wherever the swing had got to.
+
+## Stepping straight ahead: `--step`
+
+```bash
+.venv/bin/python3 flamingo/flamingo.py --already-up --leg 2 --step 40
+.venv/bin/python3 flamingo/flamingo.py --already-up --leg 2 --step 0   # normal spot
+```
+
+A 30 degree swing moved leg 2's foot 86 mm ahead, leg 4's 58 and leg 6's
+30, each with a different sideways shift. `--step 40` puts any leg's foot
+40 mm straight ahead of its normal standing spot, wherever it is now, so
+all the feet step the same way. That is what `glide.py` needs.
+
+It moves the knee and femur as well as the coxa. A rear leg folds to step
+forward, which makes the foot hang lower, so the femur lifts further to
+make up for it. If a joint stalls part-way, the leg goes back in the air
+and lands where it started. Not yet run on the robot.
 
 ## Where the foot goes
 
@@ -185,7 +203,8 @@ a joint or the geometry is off. A sag, a stall or Ctrl-C stops it where it
 is, with six feet down and torque on.
 
 Run on the robot 2026-12-08: 30 mm forward and back with legs 2, 4 and 6
-already swung 30 degrees. No stalls, and the feet stayed on their marks.
+already swung 30 degrees, twice. No stalls. Tom watched the tape marks:
+the feet stayed in place and the body moved forward and back.
 
 ## Tests
 
@@ -193,6 +212,8 @@ already swung 30 degrees. No stalls, and the feet stayed on their marks.
 python3 flamingo/test_flamingo.py    # simulated servos, no robot needed
 python3 flamingo/test_glide.py
 ```
+
+`feet.py` is the geometry both tools share.
 
 They check that only the lifted femur and its two neighbours are ever
 commanded, in the right order, that every failure above sends them home, and that it refuses to lift from a limp, low or

@@ -23,7 +23,12 @@ eye the foot still had not cleared at 35 degrees of femur lift.
 Only the femur turns in the lift, so the foot swings up and OUTWARD on an
 arc, and comes back in along the same arc. Five feet stay down.
 
-With --swing the foot is PLANTED WHERE IT SWUNG TO and stays there: one
+With --step the foot lands that many mm STRAIGHT AHEAD of its normal
+standing spot, wherever it is now: --step 40 on legs 2, 4 and 6 moves all
+three feet the same way, and --step 0 puts a foot back to normal. The
+knee and femur move too, and the foot is kept as high as the lift put it.
+
+With --swing only the coxa turns. The foot is PLANTED WHERE IT SWUNG TO and stays there: one
 step of one leg. The body does not move. --swing is relative to where the
 leg is now, so the same number negative steps it back.
 
@@ -45,6 +50,8 @@ Usage:
   python3 flamingo.py --already-up     # skip the stand-up
   python3 flamingo.py --already-up --swing 20     # step leg 2 forward
   python3 flamingo.py --already-up --swing -20    # and back again
+  python3 flamingo.py --already-up --step 40      # 40 mm straight ahead
+  python3 flamingo.py --already-up --step 0       # back to its normal spot
   python3 flamingo.py --lift 45 --lean 5 --hold 5
 
 Requires: pip install feetech-servo-sdk   (provides the scservo_sdk module)
@@ -60,9 +67,10 @@ import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _SOFTWARE = os.path.dirname(_HERE)
-for _d in ("", "walk", "stand"):
+for _d in ("", "walk", "stand", "flamingo"):
     sys.path.insert(0, os.path.join(_SOFTWARE, _d))
 
+from feet import femur_at, hold_foot, pose_of, push_down  # noqa: E402
 from gait_lib import (  # noqa: E402
     ALL_LEGS, CENTER_POSITION, COXA_JOINT_DIGIT, COXA_RADIAL,
     FEMUR_JOINT_DIGIT, FORWARD_SIGN, LEG_NAME, TIBIA_JOINT_DIGIT,
@@ -72,7 +80,9 @@ from gait_lib import (  # noqa: E402
     read_status, require_bus_free, to_counts, to_degrees, write2,
 )
 from pose import Unreachable, leg_fk, pose_stand  # noqa: E402
-from stand import JOINTS, LOADED_TOLERANCE, clamp, move_group  # noqa: E402
+from stand import (  # noqa: E402
+    JOINTS, LOADED_TOLERANCE, clamp, move_group, pose_counts,
+)
 from scurry import DEFAULT_MIN_VOLTS, SupplyGuard  # noqa: E402
 from walk import DEFAULT_HEIGHT, measure_stance, swing_clearance  # noqa: E402
 
@@ -92,6 +102,7 @@ DEFAULT_LEAN = 10.0      # mm the two neighbours push down first. Takes the
 MAX_LEAN = 15.0
 MAX_SWING = 30.0         # coxa degrees either side of centre. Neighbouring
                          # legs are 60 apart, so this is half the gap
+MAX_STEP = 60.0          # mm either side of the normal standing spot
 SETTLE = 0.5             # s after the lean, before lifting
 DEFAULT_SPEED = 200      # steps/s, stand.py's own: 20 deg takes ~1 s
 FOOT_OUT = 120.0         # mm, stand.py's default
@@ -125,13 +136,24 @@ def neighbours(leg):
     return [(leg - 2) % 6 + 1, leg % 6 + 1]
 
 
-def lean_counts(height, lean):
-    """{joint digit: counts to add} that push a standing foot `lean` mm
-    further down without moving it in or out."""
-    a, b = pose_stand(height, FOOT_OUT), pose_stand(height + lean, FOOT_OUT)
-    # Both joints: more degrees is fewer counts (stand.pose_counts).
-    return {FEMUR_JOINT_DIGIT: -to_counts(b["femur"] - a["femur"]),
-            TIBIA_JOINT_DIGIT: -to_counts(b["tibia"] - a["tibia"])}
+def step_goals(leg, height, step, lift):
+    """Where --step sends the leg: (in the air, landed), each {digit:
+    counts}. The foot lands `step` mm straight ahead of its normal spot."""
+    normal = pose_stand(height, FOOT_OUT)
+    try:
+        # The foot going forward is the body going back.
+        land = hold_foot(leg, normal, -step)
+        # A folded knee hangs lower, so lift the femur more to make up.
+        high = leg_fk(normal["femur"] + lift, normal["tibia"])[1]
+        air = dict(land, femur=max(land["femur"] + lift,
+                                   femur_at(high, land["tibia"])))
+    except (Unreachable, ValueError) as e:
+        raise NotReady(f"leg {leg} cannot step {step:g} mm: {e}")
+    if abs(land["coxa"]) > MAX_SWING:
+        raise NotReady(f"a {step:g} mm step turns leg {leg}'s coxa "
+                       f"{abs(land['coxa']):.0f} degrees (limit "
+                       f"{MAX_SWING:g})")
+    return pose_counts(air), pose_counts(land)
 
 
 def open_tilt():
@@ -194,12 +216,14 @@ def wait(packet, joints, planted, guard, hold):
 
 def run_flamingo(packet, joints, *, leg=DEFAULT_LEG, lift=DEFAULT_LIFT,
                  speed=DEFAULT_SPEED, hold=None, lean=DEFAULT_LEAN,
-                 swing=0.0, height=DEFAULT_HEIGHT, min_volts=DEFAULT_MIN_VOLTS,
+                 swing=0.0, step=None, height=DEFAULT_HEIGHT, min_volts=DEFAULT_MIN_VOLTS,
                  tilt=None, log=print):
     """Lean away, lift one foot, pause, put it down, stand level again.
     With `swing`, turn the raised leg that many degrees forward and put
     the foot down there instead. If it stops part-way through the swing,
-    the foot goes down wherever the coxa had got to.
+    the foot goes down wherever the coxa had got to. With `step`, land the
+    foot that many mm ahead of its normal spot instead; stopped part-way,
+    the leg goes back in the air and lands where it started.
 
     The robot must be standing. `tilt` is open_tilt()'s function, or None.
 
@@ -226,13 +250,37 @@ def run_flamingo(packet, joints, *, leg=DEFAULT_LEG, lift=DEFAULT_LIFT,
         across = swing_target(
             leg, read2(packet, cport, csid, ADDR_GOAL_POSITION, "goal"), swing)
 
+    whole = {(leg, d): joints[d][leg] for d, _ in JOINTS}
+    land = home
+    if step is not None:
+        air, ground = step_goals(leg, height, step, lift)
+        was = {}
+        for (l, d), (s, p) in whole.items():
+            was[(l, d)] = read2(packet, p, s, ADDR_GOAL_POSITION, "goal")
+            lim = (read2(packet, p, s, ADDR_MIN_ANGLE, "min"),
+                   read2(packet, p, s, ADDR_MAX_ANGLE, "max"))
+            for goal in (air[d], ground[d]):
+                if clamp(goal, lim) != goal:
+                    raise NotReady(f"servo {s}'s limit does not allow a "
+                                   f"{step:g} mm step")
+
     push = {(l, d): joints[d][l] for l in neighbours(leg)
             for d in (FEMUR_JOINT_DIGIT, TIBIA_JOINT_DIGIT)} if lean else {}
     level, leaned = {}, {}
-    add = lean_counts(height, lean)
+    if push:
+        for l in neighbours(leg):
+            now = {d: read2(packet, joints[d][l][1], joints[d][l][0],
+                            ADDR_GOAL_POSITION, "goal") for d, _ in JOINTS}
+            # As a change from the present goal, so undoing it is exact.
+            pose = pose_of(now)
+            try:
+                a, b = pose_counts(pose), pose_counts(push_down(pose, lean))
+            except Unreachable as e:
+                raise NotReady(f"leg {l} cannot push down {lean:g} mm: {e}")
+            for d in (FEMUR_JOINT_DIGIT, TIBIA_JOINT_DIGIT):
+                level[(l, d)] = now[d]
+                leaned[(l, d)] = now[d] + b[d] - a[d]
     for key, (s, p) in push.items():
-        level[key] = read2(packet, p, s, ADDR_GOAL_POSITION, "goal")
-        leaned[key] = level[key] + add[key[1]]
         lim = (read2(packet, p, s, ADDR_MIN_ANGLE, "min"),
                read2(packet, p, s, ADDR_MAX_ANGLE, "max"))
         if clamp(leaned[key], lim) != leaned[key]:
@@ -249,9 +297,13 @@ def run_flamingo(packet, joints, *, leg=DEFAULT_LEG, lift=DEFAULT_LIFT,
     start = tilt() if tilt else None
     guard = SupplyGuard(min_volts)
     clearance = stopped = None
-    swinging = False
-    for s, p in [(sid, port), *push.values(), *(coxa.values() if swing
-                                                else ())]:
+    swinging = stepping = False
+    moving = [(sid, port), *push.values()]
+    if swing:
+        moving.append((csid, cport))
+    if step is not None:
+        moving += [sp for sp in whole.values() if sp[0] != sid]
+    for s, p in moving:
         write2(packet, p, s, ADDR_GOAL_SPEED, speed, "speed")
     try:
         if push:
@@ -273,6 +325,20 @@ def run_flamingo(packet, joints, *, leg=DEFAULT_LEG, lift=DEFAULT_LIFT,
             log("  -> holding" + (". Press Enter to go on"
                                   if hold is None else f" {hold:g} s"))
             stopped = wait(packet, joints, planted, guard, hold)
+        if step is not None and not stopped:
+            log(f"  -> foot across to {step:+g} mm from its normal spot")
+            stepping = True
+            res = move_group(packet, whole,
+                             {(leg, d): air[d] for d, _ in JOINTS})
+            short = [name for d, name in JOINTS if res[(leg, d)][1]]
+            if short:
+                stopped = f"the {' and '.join(short)} stalled"
+            else:
+                stepping, land = False, ground[FEMUR_JOINT_DIGIT]
+                show_tilt("after the step")
+                log("  -> holding" + (". Press Enter to plant it"
+                                      if hold is None else f" {hold:g} s"))
+                stopped = wait(packet, joints, planted, guard, hold)
         if swing and not stopped:
             log(f"  -> coxa {abs(swing):g} degrees toward the "
                 f"{'front' if swing > 0 else 'back'}")
@@ -296,10 +362,18 @@ def run_flamingo(packet, joints, *, leg=DEFAULT_LEG, lift=DEFAULT_LIFT,
     log(f"  -> leg {leg} down")
     down = False
     try:
+        if stepping:
+            # The knee is part-way, so going down here could drive the
+            # foot into the floor. Undo the step in the air first.
+            log("  -> back over where it started")
+            back = dict(was)
+            back[(leg, FEMUR_JOINT_DIGIT)] = up
+            if any(st for _, st in move_group(packet, whole, back).values()):
+                raise BusError("the leg is stuck in the air; left it up")
         if swinging:         # stopped mid-swing: stay put, then go down
             write2(packet, cport, csid, ADDR_GOAL_POSITION,
                    read_status(packet, cport, csid)["pos"], "goal")
-        _pos, stalled = move_group(packet, group, {leg: home},
+        _pos, stalled = move_group(packet, group, {leg: land},
                                    LOADED_TOLERANCE)[leg]
         down = not stalled
         # Only with the foot down: the lean is what holds the body up.
@@ -341,6 +415,10 @@ def main():
                     help=f"coxa degrees to turn the raised leg before "
                          f"planting it: + toward the front, - toward the "
                          f"back, from where it is now (default 0)")
+    ap.add_argument("--step", type=float,
+                    help=f"land the foot this many mm straight ahead of its "
+                         f"normal standing spot, up to {MAX_STEP:g} either "
+                         f"way; 0 puts it back to normal")
     ap.add_argument("--hold", type=float,
                     help="seconds to pause (default: until you press Enter)")
     ap.add_argument("--speed", type=int, default=DEFAULT_SPEED,
@@ -364,6 +442,10 @@ def main():
         ap.error(f"--lift must be 5-{MAX_LIFT:g} degrees")
     if abs(args.swing) > 2 * MAX_SWING:
         ap.error(f"--swing must be within {2 * MAX_SWING:g} degrees")
+    if args.step is not None and args.swing:
+        ap.error("use --step or --swing, not both")
+    if args.step is not None and abs(args.step) > MAX_STEP:
+        ap.error(f"--step must be within {MAX_STEP:g} mm")
     if not 0 <= args.lean <= MAX_LEAN:
         ap.error(f"--lean must be 0-{MAX_LEAN:g} mm")
     if not 150 <= args.speed <= 600:
@@ -373,9 +455,10 @@ def main():
 
     try:
         rise, out = foot_rise(args.height, args.lift)
-        lean_counts(args.height, args.lean)
-    except Unreachable as e:
-        print(f"Cannot stand like that: {e}")
+        if args.step is not None:
+            step_goals(args.leg, args.height, args.step, args.lift)
+    except (Unreachable, NotReady) as e:
+        print(f"Cannot do that: {e}")
         return 1
     print(f"CRABORA flamingo -- leg {args.leg} ({LEG_NAME[args.leg]})")
     print(f"  femur up {args.lift:g} degrees at {args.speed} steps/s: the "
@@ -390,6 +473,9 @@ def main():
         print(f"  then its coxa turns {abs(args.swing):g} degrees toward the "
               f"{'front' if args.swing > 0 else 'back'} and the foot lands "
               f"about {step:.0f} mm from where it was")
+    if args.step is not None:
+        print(f"  then the foot lands {args.step:+g} mm ahead of its normal "
+              f"standing spot")
     if args.dry_run:
         print("\n  Dry run -- nothing was sent to the bus.")
         return 0
@@ -426,7 +512,7 @@ def main():
             return 1
         res = run_flamingo(packet, joints, leg=args.leg, lift=args.lift,
                            speed=args.speed, hold=args.hold, lean=args.lean,
-                           swing=args.swing, height=args.height, min_volts=args.min_volts,
+                           swing=args.swing, step=args.step, height=args.height, min_volts=args.min_volts,
                            tilt=open_tilt())
         if res["min_volts"] is not None:
             print(f"\n  lowest supply while holding {res['min_volts']:.1f} V")
