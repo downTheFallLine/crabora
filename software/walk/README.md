@@ -384,11 +384,12 @@ python3 scurry.py 500 --period 2.5       # then shorten a step at a time
 ```
 
 **It is open loop.** walk.py knew whether each joint arrived; this does
-not ask. In place of that it reads supply voltage every 0.2 s and stops
-below `--min-volts` (6.5), and ends the run on any bus error. Stopping
-means planting whichever feet are up and holding, torque on. It also
-reads one servo's real position and current every 0.05 s, round-robin,
-and reports each joint's tracking error and lag at the end -- a
+not ask. In place of that it reads one servo every frame, round-robin, for
+position, current and voltage. A voltage below `--min-volts` (6.5) is
+re-read on the same servo next frame and stops the run if still low;
+0.5 V below the limit stops it at once. Any bus error ends the run too.
+Stopping means planting whichever feet are up and holding, torque on. The
+positions give each joint's tracking error and lag at the end -- a
 measurement, not a guard. The currents show live in agentix.
 
 **Speed: stride is cheap, lift is expensive.** The femur does all the

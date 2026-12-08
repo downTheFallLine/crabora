@@ -41,16 +41,17 @@ WHAT IT CANNOT SEE.
 
 This is open loop. walk.py knew, every frame, whether each joint got
 there; this does not ask before moving on. What it does instead is
-sample: every 0.05 s it reads one servo's real position and current,
-round-robin, and the end-of-run report gives each joint's tracking error
-and lag. The currents feed agentix's live power view.
-That is a measurement, not a guard -- nothing stops on it. Two guards
+sample: every frame it reads one servo, round-robin, for position,
+current and voltage together. The end-of-run report gives each joint's
+tracking error and lag, and the currents feed agentix's live power view.
+Those are measurements, not guards -- nothing stops on them. Two guards
 stand in for walk.py's checks:
 
-  - a supply-voltage read every 0.2 s, round-robin over the femurs. The
-    LM2596 caps around 3 A and the power draw is unmeasured; quick
-    tripod reversals are exactly what makes current spikes, and a
-    brownout here would otherwise look like a gait that has gone wrong.
+  - the voltage in every one of those reads (SupplyGuard). Below
+    --min-volts it re-reads the same servo next frame and stops if it is
+    still low; 0.5 V below that it stops at once. It used to look at one
+    femur every 0.2 s, and on 2026-11-24 that missed a dip to 5.4 V three
+    seconds before the run finally stopped at 5.0.
   - any bus error at all ends the run. In a stream that is far more
     likely to be a sagging supply or a URT dropping off USB than a
     lost packet worth retrying.
@@ -104,7 +105,7 @@ from gait_lib import (  # noqa: E402
     TIBIA_JOINT_DIGIT, TRIPOD_A, TRIPOD_B, tripod_gap, ground_clearance,
     ADDR_GOAL_POSITION, ADDR_GOAL_SPEED, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE,
     ADDR_TORQUE_ENABLE, BusError, PacketHandler,
-    bus_stats, power_tick, read_status, reset_bus_stats,
+    bus_stats, read_status, reset_bus_stats,
     confirm, find_joints, find_urt_devices, note_goal, open_ports, read1, read2,
     write1, write2,
 )
@@ -166,12 +167,8 @@ STEPS_PER_DEG = 4096 / 360.0
 ADDR_ACCELERATION = 41  # 1 byte, units of 100 steps/s^2, 0 = unlimited
 ACCEL_MAX = 254          # the register's ceiling: 25,400 steps/s^2
 ADDR_PRESENT_VOLTAGE = 62  # 1 byte, 0.1 V
-VOLT_EVERY = 0.2         # seconds between voltage reads
-LAG_EVERY = 0.05         # seconds between tracking reads (position and
-                         # current), one servo at a time, so each of 18 is
-                         # read about once a second. Each is a round trip
-                         # on the bus; if frames start going out late,
-                         # this is the first thing to back off
+HARD_SAG = 0.5           # V below --min-volts that stops the run on a
+                         # single reading, without a second look
 LAG_MIN_SPEED = 300      # steps/s. Below this a joint is barely moving
                          # and error / speed says nothing about lag
 
@@ -399,6 +396,49 @@ def sync_write_goals(ports_ids, targets):
             note_goal(sid, targets[sid])     # passive; see gait_lib
 
 
+def read_order(legs):
+    """[(leg, joint digit)] covering every joint once, a different leg
+    each time, tripod A's legs then B's.
+
+    Sag is local: on 2026-11-24 legs 3 and 4 read up to 1 V below the rest
+    at the same moment. Leg-by-leg order would leave that pair unread for
+    12 frames; this comes back to one of them every 3.
+    """
+    order = ([l for l in legs if l in TRIPOD_A]
+             + [l for l in legs if l in TRIPOD_B])
+    digits = [dg for dg, _ in JOINTS]
+    return [(leg, digits[(i + lap) % len(digits)])
+            for lap in range(len(digits)) for i, leg in enumerate(order)]
+
+
+class SupplyGuard:
+    """Decides, one voltage reading at a time, when the supply is too low.
+
+    check() returns the reason to stop, or None. After a low reading,
+    `recheck` is the servo to read next: one brief dip at a tripod
+    changeover should not end a run, the same servo low twice should.
+    """
+
+    def __init__(self, limit):
+        self.limit = limit
+        self.lowest = None
+        self.recheck = None
+
+    def check(self, sid, volts):
+        if self.lowest is None or volts < self.lowest:
+            self.lowest = volts
+        if volts >= self.limit:
+            self.recheck = None
+            return None
+        # Rounded: readings are in 0.1 V steps, and 6.6 - 0.5 is not 6.1.
+        if (sid == self.recheck
+                or volts <= round(self.limit - HARD_SAG, 3)):
+            return (f"supply fell to {volts:.1f} V at servo {sid} "
+                    f"(limit {self.limit:g})")
+        self.recheck = sid
+        return None
+
+
 class Streamer:
     """Holds the bus wiring for one run: which servo is on which port,
     each joint's firmware limits, and how many goals got clamped.
@@ -420,7 +460,7 @@ class Streamer:
                 sid, port = joints[dg][leg]
                 self.by_port.setdefault(port, []).append(sid)
                 self.where[sid] = (port, name)
-        self.sids = sorted(self.where)
+        self.sids = [joints[dg][leg][0] for leg, dg in read_order(legs)]
         self.clamped = 0
         self.goal = {}           # {sid: counts} last sent
         self.speed = {}          # {sid: steps/s} between the last two frames
@@ -458,9 +498,9 @@ class Streamer:
         self.ref = ref
         self.sent_at = now
 
-    def sample_lag(self, i):
-        """Read where the i-th servo (round-robin) actually is, against
-        the goal it was just sent.
+    def sample(self, sid):
+        """Read one servo: record where it actually is against the goal it
+        was just sent, and return its supply voltage.
 
         The goal went out this same frame, so even a servo that tracks
         perfectly reads about one frame behind. Error / commanded speed
@@ -468,15 +508,13 @@ class Streamer:
         settings; anything well past one frame is the servo falling
         behind.
         """
-        sid = self.sids[i % len(self.sids)]
-        if sid not in self.ref:
-            return
         port, name = self.where[sid]
         # read_status, not a bare position read: the same round trip
-        # brings back the servo's current for agentix's power view.
-        pos = read_status(self.packet, port, sid, "position")["pos"]
-        self.lag[name].append((abs(pos - self.ref[sid]),
+        # brings back the voltage, and the current for agentix's power view.
+        got = read_status(self.packet, port, sid, "status")
+        self.lag[name].append((abs(got["pos"] - self.ref[sid]),
                                abs(self.speed.get(sid, 0.0))))
+        return got["volts"]
 
     def lag_report(self):
         """{joint: {"n", "max_deg", "mean_deg", "lag_ms"}} for joints read.
@@ -600,14 +638,11 @@ def run_scurry(st, p, args, *, should_cancel=None, log=print):
     if len(lead) == 1:
         lead = lead * 3
     lead_of = {"coxa": lead[0], "femur": lead[1], "tibia": lead[2]}
-    min_volts = None
+    guard = SupplyGuard(args.min_volts)
     late = 0
     stopped = None
     phase = 0.0
-    volt_leg = 0
-    next_volt = 0.0
-    lag_i = 0
-    next_lag = 0.0
+    read_i = 0
     t0 = time.monotonic()
     next_tick = t0
     last_cycle = -1
@@ -635,27 +670,17 @@ def run_scurry(st, p, args, *, should_cancel=None, log=print):
                 last_cycle = cycle
                 log(f"  cycle {cycle + 1}/{p['n_cycles']}  "
                     f"{phase * p['per_cycle']:.0f} mm"
-                    + (f"  {min_volts:.1f} V low" if min_volts else ""))
+                    + (f"  {guard.lowest:.1f} V low" if guard.lowest else ""))
 
-            if t >= next_volt:
-                next_volt = t + VOLT_EVERY
-                v = st.volts(legs[volt_leg % len(legs)])
-                volt_leg += 1
-                min_volts = v if min_volts is None else min(min_volts, v)
-                if v < args.min_volts:
-                    stopped = (f"supply fell to {v:.1f} V (limit "
-                               f"{args.min_volts:g})")
-                    break
-            elif t >= next_lag:
-                # Never in the same frame as a voltage read: two round
-                # trips in one tick is how a frame goes out late.
-                next_lag = t + LAG_EVERY
-                st.sample_lag(lag_i)
-                lag_i += 1
-            else:
-                # Only while a power log runs: one servo per otherwise
-                # read-free frame, so the whole robot gets sampled.
-                power_tick(st.packet)
+            # Exactly one read per frame: two round trips in one tick is
+            # how a frame goes out late. It also feeds the power log.
+            sid = guard.recheck
+            if sid is None:
+                sid = st.sids[read_i % len(st.sids)]
+                read_i += 1
+            stopped = guard.check(sid, st.sample(sid))
+            if stopped:
+                break
 
             if should_cancel is not None and should_cancel():
                 stopped = "cancelled"
@@ -697,7 +722,7 @@ def run_scurry(st, p, args, *, should_cancel=None, log=print):
         reposition(st, end, base, args.lift)
 
     return {"travelled": travelled, "elapsed": elapsed,
-            "min_volts": min_volts, "late": late, "stopped": stopped,
+            "min_volts": guard.lowest, "late": late, "stopped": stopped,
             "lag": st.lag_report()}
 
 
