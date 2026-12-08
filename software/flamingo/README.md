@@ -13,7 +13,10 @@ degrees and leans of 0-10 mm, no faults. At the defaults the foot ends up
 about 2 inches (50 mm) off the floor, by eye. Leg 2 stepped forward 20
 degrees and leg 4 stepped 30. Leg 6's first step did not count: coxa IDs
 51 and 61 were swapped, so leg 5's coxa turned with its foot planted.
-That is fixed (`doc/servoNotes.md`); leg 6 needs redoing.
+That is fixed (`doc/servoNotes.md`), and all six legs have since stepped in
+two full 40 mm steps. Lifting three legs at once (`stool.py`) has run, but
+not all three feet left the floor. **Check leg 6 before standing again**:
+see "Leg 6" below.
 
 ## Running it
 
@@ -193,8 +196,7 @@ the robot before doing anything else. To drop all torque, use
 - Does the foot come back down where it started, or drag?
 
 If leg 2 looks solid, try `--leg 4` and `--leg 6`. Those three are
-tripod B. Lifting all three together is the next step, and flamingo does
-not do that yet.
+tripod B. `stool.py`, below, lifts all three together.
 
 ## Moving the body: `glide.py`
 
@@ -237,6 +239,35 @@ After each bit, and all through the hold, it checks the standing legs and
 puts the feet down if the supply sags, a servo draws over 1.5 A, or a joint
 droops more than 9 degrees. Power is logged to `logs/power/`. Work up from
 a small lift, with hands ready to catch the body.
+
+### Results so far: not proven
+
+Legs 2, 4 and 6 lifted, 2026-12-08, no stalls or faults:
+
+| lift | hold | lowest supply | peak current, all 18 servos | standing legs during the hold |
+|---|---|---|---|---|
+| 10° | 3 s | 7.3 V | 0.54 A | 0.21 A, droop 1.4° |
+| 35° | 5 s | 7.3 V | 0.91 A | 0.29 A, droop 1.6° |
+| 35° | 10 s | 7.2 V | 1.07 A | 0.30 A, droop 1.6° |
+
+Not all three feet left the floor. After the last run Tom reported "two
+didnt come off ground" (leg 2, or two of the legs: not settled). Nobody
+checked leg 4's foot. The standing legs' current and droop hardly changed
+on the way up, which also suggests they never took the full weight.
+
+So the good power numbers do **not** show that three legs, or the supply,
+can hold the robot. Currents are the servos' own estimates. Stool does not
+lean first, and flamingo needed 55 degrees plus a lean to clear leg 2, so
+55 degrees is the next try, once leg 6 checks out.
+
+### Leg 6: look at this first
+
+After the last run, with the robot back on six legs, Tom saw leg 6's foot
+still off the floor. Its femur servo (62) read 3 degrees from its normal
+standing goal, under one of the highest loads of the six femurs, as if the
+foot were pressing on the floor. **Not explained.** With the power off,
+compare it with leg 5: a loose or slipped femur horn, a loose screw, a
+cracked part, or something caught in the leg.
 
 ## Tests
 
